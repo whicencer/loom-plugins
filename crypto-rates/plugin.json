@@ -1,0 +1,32 @@
+{
+  "author" : "whicencer",
+  "documents" : {
+    "main" : "documents\/main.loom"
+  },
+  "extensions" : [
+    {
+      "document" : "main",
+      "id" : "overlay",
+      "point" : "overlay",
+      "target" : "screen:widget.emptychat",
+      "title" : "Crypto Rates"
+    }
+  ],
+  "format" : 1,
+  "id" : "dev.crypto-rates",
+  "minimumEngineVersion" : "1.0.0",
+  "name" : "Crypto Rates",
+  "permissions" : [
+    {
+      "id" : "ui.overlay",
+      "reason" : "Show crypto prices on the empty screen when no chat is open.",
+      "required" : true
+    },
+    {
+      "id" : "network:api.binance.com",
+      "reason" : "Load GRAM, ETH, BTC and SOL prices from Binance once a minute.",
+      "required" : true
+    }
+  ],
+  "version" : "1.0.0"
+}

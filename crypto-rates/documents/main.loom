@@ -1,0 +1,159 @@
+// Crypto rates card on the empty chat screen (no chat open), centred over Telegram's tips.
+// Data: Binance spot tickers (USDT pairs), one request a minute, backing off after errors.
+import network
+import time
+import "./coins.loom"   // CoinIcon: the coin logos
+
+state coins = []
+state status = "loading"   // loading | ok | error
+state stage = ""           // "rate limited" or the last error, for the footer
+state tick = 0 from time.now(60000)
+state updated = 0   // last prices update
+state busy = false
+state lastTry = 0   // tick of the last request
+state fails = 0     // failed requests in a row
+
+// Binance pairs in display order and the coin each one shows.
+let order = ["GRAMUSDT", "ETHUSDT", "BTCUSDT", "SOLUSDT"]
+let pairs = ["GRAMUSDT": "gram", "ETHUSDT": "eth", "BTCUSDT": "btc", "SOLUSDT": "sol"]
+let binanceUrl = "https://api.binance.com/api/v3/ticker/24hr?symbols=%5B%22GRAMUSDT%22,%22ETHUSDT%22,%22BTCUSDT%22,%22SOLUSDT%22%5D"
+
+// Binance ticker -> the coin record the card shows.
+func fromBinance(t) = ["id": pairs[t.symbol], "symbol": pairs[t.symbol], "pair": t.symbol,
+    "current_price": parseDouble(str(t.lastPrice)), "price_change_percentage_24h": parseDouble(str(t.priceChangePercent))]
+func isList(r) = r != nil && startsWith(jsonEncode(r), "[") && count(r) > 0
+
+// 1 minute between requests; after failures 2, 4, 8, then 10 minutes.
+func waitSec() = fails == 0 ? 60 : min(600, 60 * pow(2, fails))
+func due() = (!busy || tick - lastTry >= 120) && tick - lastTry >= waitSec()
+func limited(text) = contains(lower(str(text ?? "")), "429") || contains(lower(str(text ?? "")), "rate limit")
+
+// Formatting
+func thousands(r) = r >= 1000 ? str(floor(r / 1000)) + "," + padStart(str(r % 1000), 3, "0") : str(r)
+func priceText(n) =
+    n == nil ? "—" :
+    (n >= 1000 ? "$" + thousands(round(n)) :
+    (n >= 1 ? "$" + fixed(n, 2) :
+    (n >= 0.01 ? "$" + fixed(n, 4) : "$" + fixed(n, 6))))
+// Two decimals under 10%, one above, so "▼ 19.1%" still fits next to GRAM.
+func changeText(p) = p == nil ? "—" : (p >= 0 ? "▲ " : "▼ ") + fixed(abs(p), abs(p) >= 10 ? 1 : 2) + "%"
+func changeColor(p) = p == nil ? "#8E8E93" : (p >= 0 ? color(light: "#1F9D3A", dark: "#32D74B") : color(light: "#E0383E", dark: "#FF5A5F"))
+func solid() = color(light: "#FFFFFF", dark: "#1C1C1E")
+
+func subtitle() =
+    status == "error" ? (stage == "rate limited" ? "rate limited" : (count(coins) > 0 ? "offline" : "")) : "USDT · 24h"
+func footer() = "Binance" + (updated > 0 ? " · updated " + (formatDate(updated, "time") ?? "") : "")
+
+on change(name) {
+    if name == "tick" {
+        if updated == 0 && count(coins) > 0 { updated = tick }
+        // The first tick loads too: the host doesn't always run load() when the overlay opens.
+        if lastTry == 0 && !busy {
+            emit("load")
+        } else if due() {
+            emit("load")
+        }
+    }
+}
+
+// One Binance request. Runs at start-up, then when due() says so.
+on load() {
+    if busy && tick - lastTry < 120 { return }
+    busy = true
+    lastTry = tick
+    var problem = ""
+    try {
+        let text = await(timeout: 10) network.get(binanceUrl)
+        let r = jsonParse(text)
+        let list = isList(r) ? filter(map(r, t => fromBinance(t)), c => c.id != nil && c.current_price != nil) : []
+        if count(list) > 0 {
+            coins = sortBy(list, c => indexOf(order, c.pair))
+            status = "ok"
+            if tick > 0 { updated = tick }
+            fails = 0
+            stage = ""
+        } else {
+            problem = substring(str(text), 0, 80)
+        }
+    } catch err {
+        problem = str(err)
+    }
+    if problem != "" {
+        // Keep the last prices on screen; the footer dot and subtitle show the failure.
+        fails += 1
+        status = "error"
+        stage = limited(problem) ? "rate limited" : problem
+    }
+    busy = false
+}
+
+// Shown in place of real coins until the first load: logos stay put, prices are dashes.
+let placeholders = [
+    ["id": "ph-gram", "symbol": "gram"], ["id": "ph-eth", "symbol": "eth"],
+    ["id": "ph-btc", "symbol": "btc"], ["id": "ph-sol", "symbol": "sol"]
+]
+func statusColor() = status == "ok" ? "#32D74B" : (status == "error" ? "#FF5A5F" : "#8E8E93")
+
+// Logo, then the price with the ticker and 24h change under it. No boxes: the card is the only frame.
+component Cell(c) {
+    HStack(spacing: 10) {
+        CoinIcon(sym: c.symbol)
+        VStack(spacing: 1, alignment: .leading) {
+            Text(priceText(c.current_price)).font(size: 15, weight: "semibold").color(.text).lineLimit(1).id("price-" + c.id)
+            HStack(spacing: 5) {
+                Text(upper(c.symbol ?? "")).font(size: 11, weight: "medium").color(.secondary).lineLimit(1)
+                Text(changeText(c.price_change_percentage_24h)).font(size: 11, weight: "medium")
+                    .color(changeColor(c.price_change_percentage_24h)).lineLimit(1).id("change-" + c.id)
+            }
+        }
+        Spacer()
+    }
+    .frame(width: 141)
+}
+
+component Card() {
+    VStack(spacing: 0, alignment: .leading) {
+        HStack(spacing: 6) {
+            Text("Crypto").font(size: 13, weight: "semibold").color(.text)
+            Spacer()
+            Text(subtitle()).font(size: 11).color(.secondary).lineLimit(1).id("subtitle")
+        }
+        .padding(bottom: 12)
+
+        VStack(spacing: 14, alignment: .leading) {
+            for pair in slice(chunk(count(coins) > 0 ? coins : placeholders, 2), 0, 2) key first(pair).id {
+                HStack(spacing: 10) {
+                    for c in slice(pair, 0, 2) key c.id { Cell(c: c) }
+                }
+            }
+        }
+
+        HStack(spacing: 5) {
+            Circle().fill(statusColor()).frame(width: 5, height: 5)
+            if count(coins) > 0 {
+                Text(footer()).font(size: 10).color(.secondary).lineLimit(1).id("footer")
+            } else {
+                Text(status == "error" ? (stage == "rate limited" ? "Rate limited, retrying later" : "Couldn't load prices") : "Loading…").font(size: 10).color(.secondary).lineLimit(1).id("loading")
+            }
+        }
+        .padding(top: 14)
+    }
+    .padding(h: 14, v: 14)
+    .frame(width: 320)
+    .background(solid())
+    .border(.separator, 1)
+    .cornerRadius(18, curve: "continuous")
+    .shadow(radius: 12, y: 3, opacity: 0.10)
+    .id("card")
+}
+
+// Read-only card, 2 x 2 coins, centred on an opaque backdrop that hides Telegram's tips.
+// The host still passes clicks through plugin overlays, so the tips stay clickable under it.
+func backdrop() = color(light: "#FFFFFF", dark: "#121212")
+
+ZStack {
+    Rect().fill(backdrop()).fillWidth().fillHeight().id("backdrop")
+    Card()
+}
+.fillWidth().fillHeight()
+.aboveNatives()
